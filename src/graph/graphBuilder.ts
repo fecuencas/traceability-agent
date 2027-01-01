@@ -6,7 +6,10 @@ import { checkPublishedArtifactIntegrity } from "./integrityChecker.js";
 import type { GraphEdge, GraphSnapshot, ServiceNode } from "./types.js";
 
 /** Monta o mapa "groupId:artifactId" (ou packageName) -> repoId a partir das coordinates de cada repo do grupo. */
-function buildCoordinateIndex(repos: RepoAnalysisResult[]): Map<string, string> {
+/** Exportada pra ser reaproveitada fora do `buildGraph` — ex: a expansão remota (`src/remote/`)
+ * usa exatamente esta função pra decidir se uma coordinate já está satisfeita pelos repos já
+ * conhecidos (locais ou já descobertos) antes de tentar resolvê-la remotamente. */
+export function buildCoordinateIndex(repos: RepoAnalysisResult[]): Map<string, string> {
   const index = new Map<string, string>();
   for (const repo of repos) {
     const { groupId, artifactId, packageName } = repo.coordinates;
