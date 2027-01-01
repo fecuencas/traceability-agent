@@ -44,6 +44,13 @@ re-derives the graph from the real source code on every run, and flags exactly w
   severity scoring, not a heuristic — and never makes a network call at scan time; the mirror is
   synced explicitly, on its own schedule, via a separate CLI command. See
   [Known-vulnerability checking](#known-vulnerability-checking-opt-in) below.
+- **Mapping out from a single repo** (opt-in). Don't have every sibling repo cloned? Follows an
+  unresolved dependency straight to its source on GitHub — via its public package registry entry,
+  or by probing a specific, explicitly-allowed GitHub owner/org when there's no public registry
+  entry at all (the common case for an internal company library) — fetches it (no `git clone`
+  needed) and scans it with the same pipeline, entirely automatically. See
+  [Mapping across repos you don't have cloned](#mapping-across-repos-you-dont-have-cloned-opt-in)
+  below.
 
 Four-state color coding runs consistently through every surface: 🟢 healthy · 🟡 warning (changed,
 not confirmed broken) · 🟠 cascading impact · 🔴 broken. Each **type** of integration also carries
@@ -358,13 +365,56 @@ A manifest's `version` field, for ecosystems that declare a *range* rather than 
 range — deliberately conservative (may over-report if the real resolved version, from a lockfile
 this agent doesn't parse, is newer and already patched; never silently under-reports).
 
+### Mapping across repos you don't have cloned (opt-in)
+
+`update_obsidian_graph`/`update-graph` normally only map repos listed in `repos[]` (or discovered
+via `manifestsDir`). Turn this on to also follow a dependency that resolves to neither — straight to
+its repository on GitHub:
+
+```json
+{
+  "groupId": "my-system",
+  "remoteDiscovery": { "enabled": true, "allowedOwners": ["my-company-org"] },
+  "repos": [...]
+}
+```
+
+**`allowedOwners` is required, not optional, the moment `enabled` is `true`** — leaving it out (or
+empty) fails at config load rather than silently defaulting to "follow anything." A malicious
+package could declare a `repository` field pointing anywhere; without this allowlist, the agent
+would clone and scan attacker-controlled code automatically. A resolved reference is checked against
+it regardless of which of the two paths below produced it:
+
+- **Public registry lookup** (npm only for now — same kind of single-ecosystem-first rollout as the
+  vulnerability mirror). Reads the `repository` field from `registry.npmjs.org` — handles every
+  shape that field shows up in (`git+https://`, `git+ssh://`, the `github:owner/repo` shorthand,
+  scp-like `git@github.com:owner/repo.git`) and the `directory` field monorepo-published packages
+  use (e.g. a `@types/node`-style package living in one subfolder of a much bigger repo) — only that
+  subfolder gets scanned, never the whole monorepo.
+- **GitHub owner/org probing**, when there's no public registry entry at all (the realistic case for
+  an internal company dependency): lists the allowed owner's repositories and probes just a single
+  small manifest file per repo (`pom.xml` or `package.json` right now) — not a full download — until
+  one declares the coordinate being searched for.
+
+Either way, the match is fetched via GitHub's tarball endpoint (no `git` binary, no local clone) and
+scanned by the exact same adapters as a locally-cloned repo. Expansion is breadth-first from the
+repos you already have, bounded by `maxDepth` (default `1` — direct dependencies only, not
+dependencies-of-dependencies) and a visited-coordinates set, so it can never loop or fetch more than
+it's told to.
+
+Unlike the vulnerability mirror sync, this **is** exposed over MCP (an AI can trigger it as part of
+a normal `update_obsidian_graph` call) rather than kept CLI-only — the threat model differs: syncing
+vulnerability data would leak which dependencies a project uses to a third party on every run, while
+this only ever follows links to repositories the same GitHub token you're already authenticated
+with can read, gated by the required allowlist before any fetch happens.
+
 ### Tools exposed over MCP
 
 | Tool | What it does |
 |---|---|
 | `scan_repository` | Analyzes one repository in isolation, returns its detected integration signals |
 | `map_integrations` | Resolves the whole group's graph (repos + edges) without touching the vault |
-| `update_obsidian_graph` | Scans the group and writes/updates the Obsidian vault notes |
+| `update_obsidian_graph` | Scans the group and writes/updates the Obsidian vault notes — also follows remote repos when `remoteDiscovery` is configured |
 | `analyze_impact` | Diffs the current graph against the last saved snapshot for one repo, computes blast radius |
 | `generate_impact_report` | Writes a Markdown impact report and annotates the affected integration notes |
 | `generate_html_report` | Writes a self-contained HTML report (the screenshots above) |
@@ -380,7 +430,7 @@ loop, useful for CI, a pre-commit hook, or just working locally:
 
 ```bash
 traceability-agent scan . --repo-id my-repo                # analyze this repo alone, write manifest.json
-traceability-agent update-graph [--config <path>] [--vault <path>]   # scan the group, write/update the vault
+traceability-agent update-graph [--config <path>] [--vault <path>]   # scan the group, write/update the vault (+ remote repos if remoteDiscovery is configured)
 traceability-agent html-report [--config <path>] [--vault <path>]    # self-contained HTML report
 traceability-agent impact --repo-id my-repo [--no-persist]           # diff + blast radius for one repo
 traceability-agent impact-report --repo-id my-repo                   # write the Markdown impact report
@@ -430,6 +480,7 @@ src/
 ├── testgen/           # regression test generation
 ├── springboot/        # local (single-repo) findings: Spring Boot wiring/annotation checks
 ├── vuln/              # OSV local-mirror sync, dependency extraction, CVSS scoring, vulnerability matching
+├── remote/            # GitHub repo ref resolution, tarball fetch, BFS expansion for remote mapping
 └── config/            # project config + global registry resolution
 ```
 
@@ -449,8 +500,11 @@ manifest) rejected before it can write outside the vault, the Spring Boot wiring
 real `@Value("${...:(default)}")`-style annotation value with parens/braces inside a string
 literal, which a naive brace-counting parser would misread as unbalanced), the CVSS v3.1 base
 score formula (checked against the publicly documented reference value of 9.8 for the worst-case
-vector), OSV-schema version-range matching, and the vulnerability-mirror sync/staleness logic
-(tested with an injectable `fetch`/zip-extractor — no real network call happens in the test suite).
+vector), OSV-schema version-range matching, the vulnerability-mirror sync/staleness logic, and the
+remote-discovery allowlist/resolution/BFS-expansion logic (tested with injectable `fetch`/tarball
+extractors — no real network call happens in the test suite; the underlying logic was additionally
+validated against live `registry.npmjs.org`/`api.github.com` traffic and throwaway GitHub
+repositories before being committed, not just unit-tested in isolation).
 
 ## Security
 
