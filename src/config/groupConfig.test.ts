@@ -54,3 +54,46 @@ test("loadGroupConfig rejeita repos[].id com barra (escaparia da subpasta do gru
 
   fs.rmSync(rootDir, { recursive: true, force: true });
 });
+
+// A allowlist de donos é a fronteira de segurança central da descoberta remota (ver
+// src/remote/safety.ts) — não pode ter um default permissivo nem ficar esquecida vazia.
+test("loadGroupConfig rejeita remoteDiscovery.enabled sem allowedOwners", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "groupconfig-"));
+  const configPath = writeConfig(rootDir, {
+    groupId: "meu-sistema",
+    repos: [{ id: "repo-a", path: "./repo-a", coordinates: [] }],
+    remoteDiscovery: { enabled: true },
+  });
+
+  assert.throws(() => loadGroupConfig(configPath), /allowedOwners/);
+
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
+test("loadGroupConfig aceita remoteDiscovery.enabled com allowedOwners preenchido", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "groupconfig-"));
+  const configPath = writeConfig(rootDir, {
+    groupId: "meu-sistema",
+    repos: [{ id: "repo-a", path: "./repo-a", coordinates: [] }],
+    remoteDiscovery: { enabled: true, allowedOwners: ["minha-empresa"] },
+  });
+
+  const config = loadGroupConfig(configPath);
+
+  assert.deepEqual(config.remoteDiscovery, { enabled: true, allowedOwners: ["minha-empresa"] });
+
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
+test("loadGroupConfig não exige allowedOwners quando remoteDiscovery está desativado/ausente", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "groupconfig-"));
+  const configPath = writeConfig(rootDir, {
+    groupId: "meu-sistema",
+    repos: [{ id: "repo-a", path: "./repo-a", coordinates: [] }],
+    remoteDiscovery: { enabled: false },
+  });
+
+  assert.doesNotThrow(() => loadGroupConfig(configPath));
+
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertSafeId } from "./safeId.js";
+import type { RemoteDiscoveryConfig } from "../remote/types.js";
 
 const DEFAULT_CONFIG_RELATIVE_PATH = path.join(".traceability", "config.json");
 const REGISTRY_PATH = path.join(os.homedir(), ".traceability-agent", "registry.json");
@@ -65,6 +66,13 @@ export interface GroupConfig {
      * `~/.traceability-agent/vuln-db/` (compartilhado entre grupos, mesma filosofia do vault padrão). */
     dbPath?: string;
   };
+  /** Descoberta remota de repositórios-irmão via GitHub — resolve uma dependência não encontrada
+   * localmente (via registry público ou sondando a allowlist abaixo) e busca/escaneia o código dela
+   * automaticamente, sem precisar que o repo esteja clonado nem listado em `repos[]`. Opt-in de
+   * propósito: `allowedOwners` é OBRIGATÓRIO quando `enabled: true` (ver `src/remote/safety.ts`) —
+   * sem essa allowlist explícita, um pacote com `repository.url` malicioso faria o agente clonar e
+   * escanear código de origem não confiável. */
+  remoteDiscovery?: RemoteDiscoveryConfig;
 }
 
 interface RawGroupConfig {
@@ -74,6 +82,7 @@ interface RawGroupConfig {
   maxRepoNameLength?: number;
   vaultPath?: string;
   vulnerabilityCheck?: { enabled: boolean; dbPath?: string };
+  remoteDiscovery?: RemoteDiscoveryConfig;
 }
 
 /**
@@ -103,6 +112,12 @@ export function loadGroupConfig(configPath?: string): GroupConfig {
     assertSafeId(repo.id, `repos[].id em ${resolvedPath}`);
     if (repo.displayName !== undefined) assertSafeId(repo.displayName, `repos[].displayName do repositório "${repo.id}" em ${resolvedPath}`);
   }
+  if (raw.remoteDiscovery?.enabled && (raw.remoteDiscovery.allowedOwners ?? []).length === 0) {
+    throw new Error(
+      `"remoteDiscovery.enabled": true em ${resolvedPath} exige "allowedOwners" não-vazio — é a ` +
+        'allowlist que impede o agente de seguir cegamente um repositório malicioso. Ex: "allowedOwners": ["minha-empresa"].',
+    );
+  }
   // resolvedPath = <projectRoot>/.traceability/config.json -> paths relativos são relativos a <projectRoot>,
   // não à própria pasta .traceability (senão "./order-service" resolveria para dentro de .traceability/).
   const projectRoot = path.dirname(path.dirname(resolvedPath));
@@ -122,6 +137,7 @@ export function loadGroupConfig(configPath?: string): GroupConfig {
     vulnerabilityCheck: raw.vulnerabilityCheck
       ? { enabled: raw.vulnerabilityCheck.enabled, dbPath: raw.vulnerabilityCheck.dbPath ? resolveRelative(raw.vulnerabilityCheck.dbPath) : undefined }
       : undefined,
+    remoteDiscovery: raw.remoteDiscovery,
   };
 }
 
