@@ -39,6 +39,11 @@ re-derives the graph from the real source code on every run, and flags exactly w
   block on the repo's Obsidian note. Skips itself (no finding, ever) whenever it can't resolve
   something with confidence — e.g. a custom `@ComponentScan` anywhere in the repo disables the
   component-scan-package check entirely rather than risk a false positive.
+- **Known vulnerabilities in third-party dependencies** (opt-in). Cross-checks every detected
+  dependency against a LOCAL mirror of the [OSV](https://osv.dev) database — real CVSS v3.1
+  severity scoring, not a heuristic — and never makes a network call at scan time; the mirror is
+  synced explicitly, on its own schedule, via a separate CLI command. See
+  [Known-vulnerability checking](#known-vulnerability-checking-opt-in) below.
 
 Four-state color coding runs consistently through every surface: 🟢 healthy · 🟡 warning (changed,
 not confirmed broken) · 🟠 cascading impact · 🔴 broken. Each **type** of integration also carries
@@ -284,6 +289,57 @@ snapshot diffing between scans):
 Changing either between scans **renames** the note's file — the old file is left behind in the
 vault (not deleted automatically), same as changing `groupId`/`repoId` itself would.
 
+### Known-vulnerability checking (opt-in)
+
+Cross-checks every third-party dependency detected across the group against known CVEs/GHSAs,
+sourced from [OSV](https://osv.dev) — maps straight onto OWASP's **A06:2021 Vulnerable and
+Outdated Components**. Off by default; turn it on per-group:
+
+```json
+{
+  "groupId": "my-system",
+  "vulnerabilityCheck": { "enabled": true },
+  "repos": [...]
+}
+```
+
+**The trust boundary that shaped this feature**: checking "does this version have a known CVE"
+could mean sending your dependency list to a third-party API on every scan — telling an outside
+service exactly which libraries/versions this project uses. Instead, the agent downloads the
+**entire** public vulnerability dataset for each ecosystem you use and matches **locally, offline**
+— nothing about your dependencies ever leaves the machine at scan time. The cost is disk space (the
+`npm` ecosystem alone is close to 1 GB) rather than a live query; OSV's own storage
+(`gs://osv-vulnerabilities/<ecosystem>/<id>.json`) is organized by vulnerability ID, not by
+package, so there's no documented middle ground that downloads less while staying fully offline.
+
+Two commands, both **CLI-only, never exposed over MCP** — syncing is the one operation in this
+whole agent that touches the network, and it should always be a deliberate action by whoever
+operates the machine, never something an AI decides to trigger on its own:
+
+```bash
+traceability-agent vuln-db-status [--ecosystems npm,Maven,...] [--config <path>]
+# One small metadata request per ecosystem (an md5 hash + timestamp) — confirms whether the local
+# mirror is stale without downloading anything or sending any project-specific data.
+
+traceability-agent update-vuln-db [--ecosystems npm,Maven,...] [--config <path>]
+# Downloads/refreshes the local mirror. Without --ecosystems, both commands infer which
+# ecosystems matter from the languages actually used by the group's repos.
+```
+
+Once synced, `check_dependency_vulnerabilities` (MCP tool) / `vuln-check` (CLI) — the only part of
+this feature exposed to an AI, since it's the only part that's 100% local — cross-checks the
+group's dependencies against the mirror, and fails with a clear message if the check isn't enabled
+or the mirror hasn't been synced yet, rather than silently reaching for the network. Dependencies
+that resolve to another repo in the *same* tracked group (your own internal libraries) are always
+excluded before anything is matched. Findings also show up as their own section in
+`generate_html_report`/`update_obsidian_graph`'s output, severity-colored the same four-state way as
+everything else (CVSS v3.1 base score, computed from the official FIRST formula — not a heuristic).
+
+A manifest's `version` field, for ecosystems that declare a *range* rather than a pinned version
+(`^4.17.15` on npm, `~> 1.2` on Bundler, bare `1.0` on Cargo), is approximated as the floor of that
+range — deliberately conservative (may over-report if the real resolved version, from a lockfile
+this agent doesn't parse, is newer and already patched; never silently under-reports).
+
 ### Tools exposed over MCP
 
 | Tool | What it does |
@@ -296,6 +352,7 @@ vault (not deleted automatically), same as changing `groupId`/`repoId` itself wo
 | `generate_html_report` | Writes a self-contained HTML report (the screenshots above) |
 | `generate_regression_tests` | Generates smoke tests for `published_artifact_dependency` integrations (JUnit5, Java/Kotlin so far) |
 | `generate_overview_graph` | Regenerates just the cross-project macro view |
+| `check_dependency_vulnerabilities` | Cross-checks dependencies against the local OSV mirror — zero network, only tool in this subsystem exposed over MCP |
 
 ### Standalone CLI
 
@@ -309,6 +366,9 @@ traceability-agent update-graph [--config <path>] [--vault <path>]   # scan the 
 traceability-agent html-report [--config <path>] [--vault <path>]    # self-contained HTML report
 traceability-agent impact --repo-id my-repo [--no-persist]           # diff + blast radius for one repo
 traceability-agent impact-report --repo-id my-repo                   # write the Markdown impact report
+traceability-agent vuln-db-status [--ecosystems npm,Maven,...]       # check vulnerability mirror staleness (metadata only)
+traceability-agent update-vuln-db [--ecosystems npm,Maven,...]       # sync the local vulnerability mirror (the only network call in the agent)
+traceability-agent vuln-check [--config <path>] [--db-path <path>]   # cross-check dependencies against the mirror (zero network)
 ```
 
 Each subcommand calls the exact same underlying function as its MCP tool counterpart (see
@@ -351,6 +411,7 @@ src/
 ├── impact/            # snapshot diffing, blast radius
 ├── testgen/           # regression test generation
 ├── springboot/        # local (single-repo) findings: Spring Boot wiring/annotation checks
+├── vuln/              # OSV local-mirror sync, dependency extraction, CVSS scoring, vulnerability matching
 └── config/            # project config + global registry resolution
 ```
 
@@ -366,9 +427,12 @@ group-id collision, directional cascade propagation, blast radius, service-node 
 cross-technology publishers/consumers, service nodes reconstructed when an infra resource
 disappears from a scan, regex false-positives on a stub's own declaration, the OpenAPI field-level
 diff described above, a path-traversal attempt via a malicious `groupId`/`repoId` (config or
-manifest) rejected before it can write outside the vault, and the Spring Boot wiring checks (a
+manifest) rejected before it can write outside the vault, the Spring Boot wiring checks (a
 real `@Value("${...:(default)}")`-style annotation value with parens/braces inside a string
-literal, which a naive brace-counting parser would misread as unbalanced).
+literal, which a naive brace-counting parser would misread as unbalanced), the CVSS v3.1 base
+score formula (checked against the publicly documented reference value of 9.8 for the worst-case
+vector), OSV-schema version-range matching, and the vulnerability-mirror sync/staleness logic
+(tested with an injectable `fetch`/zip-extractor — no real network call happens in the test suite).
 
 ## Security
 

@@ -1,6 +1,6 @@
 {
   "name": "traceability-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for cross-repository integration mapping, contract-breakage detection and impact analysis, with the graph materialized as an Obsidian vault.",
   "license": "MIT",
   "repository": {
@@ -28,13 +28,13 @@
     "test": "npm run build && find dist -name '*.test.js' -print0 | xargs -0 node --test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "fast-xml-parser": "^5.11.1",
     "mermaid": "^13.0.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@types/node": "^26.6.2",
-    "typescript": "^5.6.0"
+    "@types/node": "^26.6.12",
+    "typescript": "^5.9.3"
   }
 }
