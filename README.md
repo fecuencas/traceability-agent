@@ -108,6 +108,24 @@ highlighted, with each side's declaration on its own line:
 
 </td>
 </tr>
+<tr>
+<td width="50%">
+
+**Known-vulnerability check, clean** — dependencies cross-checked against the local OSV mirror,
+nothing found:
+
+![HTML report section showing zero known vulnerabilities found across the dependencies checked](docs/screenshots/report-vulnerabilities-clean.png)
+
+</td>
+<td width="50%">
+
+**Same check, on a repo with an outdated dependency** — each finding shows the CVSS-derived
+severity, a summary, and the version that fixes it:
+
+![HTML report section listing several known CVEs found in an outdated Python "requests" dependency, each with severity and fixed version](docs/screenshots/report-vulnerabilities-found.png)
+
+</td>
+</tr>
 </table>
 
 The same graph is also written as a full [Obsidian](https://obsidian.md) vault — a note per
