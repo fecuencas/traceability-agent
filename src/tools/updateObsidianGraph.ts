@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { analyzeGroup } from "../config/groupAnalysis.js";
+import { analyzeGroupWithRemoteDiscovery } from "../config/groupAnalysisRemote.js";
 import { recordGroupInRegistry } from "../config/groupConfig.js";
 import { DEFAULT_VAULT_PATH } from "../config/vaultConfig.js";
 import { loadRenderBaseline, saveRenderBaseline } from "../graph/graphSnapshot.js";
@@ -26,8 +26,8 @@ export interface UpdateObsidianGraphResult {
  * lógica entre as duas superfícies (a MCP pra outras IAs falarem com o agente, o CLI pra uso local
  * direto no terminal, sem cliente MCP nenhum).
  */
-export function runUpdateObsidianGraph(options: UpdateObsidianGraphOptions): UpdateObsidianGraphResult {
-  const { config, snapshot } = analyzeGroup(options.configPath);
+export async function runUpdateObsidianGraph(options: UpdateObsidianGraphOptions): Promise<UpdateObsidianGraphResult> {
+  const { config, snapshot } = await analyzeGroupWithRemoteDiscovery(options.configPath);
   const previousBaseline = loadRenderBaseline(config.configPath);
   snapshot.edges = flagVersionWarnings(snapshot.edges, previousBaseline);
   snapshot.edges = flagContractSchemaWarnings(snapshot.edges, previousBaseline);
@@ -58,7 +58,10 @@ export function registerUpdateObsidianGraphTool(server: McpServer): void {
         "grupo colidir com um id já usado por OUTRO grupo nesse vault compartilhado, a nota não é " +
         "sobrescrita (evita corromper o outro grupo em silêncio) e a colisão aparece em `collisions` na " +
         "resposta; avise o usuário e sugira renomear o id num dos dois configs, OU dar um vault próprio a um " +
-        "dos grupos (campo `vaultPath` no `.traceability/config.json`) pra nunca mais colidir.",
+        "dos grupos (campo `vaultPath` no `.traceability/config.json`) pra nunca mais colidir. Se " +
+        "\"remoteDiscovery.enabled\": true estiver no config, também segue dependências não resolvidas " +
+        "localmente até o repositório delas no GitHub (via registry público ou sondando a allowlist de donos " +
+        "configurada) — único caso em que esta tool acessa rede, e só pra donos explicitamente autorizados.",
       inputSchema: {
         configPath: z
           .string()
@@ -74,7 +77,7 @@ export function registerUpdateObsidianGraphTool(server: McpServer): void {
       },
     },
     async ({ configPath, vaultPath }) => {
-      const result = runUpdateObsidianGraph({ configPath, vaultPath });
+      const result = await runUpdateObsidianGraph({ configPath, vaultPath });
       return {
         content: [
           {

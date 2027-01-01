@@ -53,9 +53,9 @@ function runScan(args: string[]): void {
   console.log(JSON.stringify(manifest, null, 2));
 }
 
-function runUpdateGraph(args: string[]): void {
+async function runUpdateGraph(args: string[]): Promise<void> {
   const { flags } = parseFlags(args);
-  const result = runUpdateObsidianGraph({ configPath: flags["config"], vaultPath: flags["vault"] });
+  const result = await runUpdateObsidianGraph({ configPath: flags["config"], vaultPath: flags["vault"] });
   console.log(JSON.stringify(result, null, 2));
 }
 
@@ -157,7 +157,10 @@ function printUsage(): void {
       "",
       "  update-graph [--config <path>] [--vault <path>]",
       "      Escaneia o grupo inteiro (.traceability/config.json do diretório atual, ou --config) e",
-      "      grava/atualiza as notas do vault Obsidian, incluindo a visão macro (index.md).",
+      "      grava/atualiza as notas do vault Obsidian, incluindo a visão macro (index.md). Com",
+      "      \"remoteDiscovery.enabled\": true no config, também busca repositórios-irmão direto no",
+      "      GitHub (via registry público ou sondando a allowlist de donos) — único comando que acessa",
+      "      rede pra isso, só pra donos explicitamente autorizados.",
       "",
       "  html-report [--config <path>] [--vault <path>]",
       "      Gera o relatório HTML autocontido do grupo em Reports/html-report__<groupId>.html.",
@@ -198,7 +201,7 @@ async function main(): Promise<void> {
         runScan(rest);
         break;
       case "update-graph":
-        runUpdateGraph(rest);
+        await runUpdateGraph(rest);
         break;
       case "html-report":
         runHtmlReport(rest);
