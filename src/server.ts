@@ -10,10 +10,11 @@ import { registerGenerateImpactReportTool } from "./tools/generateImpactReport.j
 import { registerGenerateRegressionTestsTool } from "./tools/generateRegressionTests.js";
 import { registerGenerateHtmlReportTool } from "./tools/generateHtmlReport.js";
 import { registerGenerateOverviewGraphTool } from "./tools/generateOverviewGraph.js";
+import { registerCheckDependencyVulnerabilitiesTool } from "./tools/checkDependencyVulnerabilities.js";
 
 const server = new McpServer({
   name: "traceability-agent",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
 registerScanRepositoryTool(server);
@@ -24,6 +25,7 @@ registerGenerateImpactReportTool(server);
 registerGenerateRegressionTestsTool(server);
 registerGenerateHtmlReportTool(server);
 registerGenerateOverviewGraphTool(server);
+registerCheckDependencyVulnerabilitiesTool(server);
 
 server.registerTool(
   "ping",

@@ -9,6 +9,8 @@ import { EDGE_LABELS } from "../graph/edgeLabels.js";
 import type { GraphEdge, GraphSnapshot } from "../graph/types.js";
 import { buildRenderContext, renderMermaidGraph } from "../obsidian/mermaidRenderer.js";
 import type { LocalFinding } from "../adapters/types.js";
+import type { GroupVulnCheckResult } from "../vuln/groupVulnCheck.js";
+import type { VulnSeverityTier } from "../vuln/types.js";
 
 /**
  * Lê o bundle UMD minificado do Mermaid.js (`node_modules/mermaid/dist/mermaid.min.js`) pra embutir
@@ -265,7 +267,58 @@ function renderLocalFindings(repos: GraphSnapshot["repos"]): string {
     .join("\n");
 }
 
-export function renderHtmlReport(snapshot: GraphSnapshot): string {
+/** `critical`/`high` usam o mesmo tom "danger" (vermelho) do resto do relatório; `medium`/`low`
+ * usam o tom "warning" (âmbar) — o nome exato da severidade continua visível como texto do chip,
+ * então nenhuma informação se perde por reaproveitar só 2 tons em vez de 4 classes CSS novas. */
+function vulnSeverityChip(severity: VulnSeverityTier): string {
+  const dangerTiers: VulnSeverityTier[] = ["critical", "high"];
+  const cls = dangerTiers.includes(severity) ? "chip-danger" : "chip-warning";
+  return `<span class="chip ${cls}">${escapeHtml(severity)}</span>`;
+}
+
+/**
+ * Seção "Vulnerabilidades conhecidas" — distingue 3 estados bem diferentes, que `GroupVulnCheckResult`
+ * já carrega: checagem nem habilitada pro grupo, habilitada mas espelho local ainda não sincronizado,
+ * ou rodou de verdade (aí sim mostra "nenhuma encontrada" vs. a lista de matches). Misturar o
+ * primeiro/segundo caso com "nenhuma vulnerabilidade encontrada" seria enganoso — pareceria que o
+ * grupo foi checado e está limpo, quando na real a checagem nunca rodou.
+ */
+function renderVulnerabilities(vulnCheck: GroupVulnCheckResult | undefined): string {
+  if (!vulnCheck || vulnCheck.status === "disabled") {
+    return `<div class="empty-state">Checagem de vulnerabilidades não habilitada para este grupo — adicione <span class="mono">"vulnerabilityCheck": { "enabled": true }</span> no .traceability/config.json.</div>`;
+  }
+  if (vulnCheck.status === "empty-db") {
+    return `<div class="empty-state">Checagem habilitada, mas o espelho local de vulnerabilidades ainda não foi sincronizado — rode <span class="mono">update-vuln-db</span> (CLI) antes.</div>`;
+  }
+  if (vulnCheck.byRepo.length === 0) {
+    const n = vulnCheck.dependenciesChecked;
+    return `<div class="empty-state empty-state-ok">Nenhuma vulnerabilidade conhecida encontrada em ${n} dependência${n === 1 ? "" : "s"} de terceiro checada${n === 1 ? "" : "s"}.</div>`;
+  }
+  return vulnCheck.byRepo
+    .flatMap(({ repoId, matches }) =>
+      matches.map((match) => {
+        const dangerTiers: VulnSeverityTier[] = ["critical", "high"];
+        const cardClass = dangerTiers.includes(match.severity) ? "" : " problem-card-warning";
+        const fixNote = match.fixedVersion
+          ? ` Corrigido a partir da versão <span class="mono">${escapeHtml(match.fixedVersion)}</span>.`
+          : "";
+        return `<article class="problem-card${cardClass}">
+        <header>
+          <span class="problem-path">${escapeHtml(repoId)} · ${escapeHtml(match.packageName)}@${escapeHtml(match.version)}</span>
+          ${vulnSeverityChip(match.severity)}
+        </header>
+        <p class="problem-reason"><span class="mono">${escapeHtml(match.vulnerabilityId)}</span> — ${escapeHtml(match.summary ?? "sem descrição.")}${fixNote}</p>
+        <div class="problem-evidence">
+          <span class="muted mono">${escapeHtml(match.evidence.file)}${match.evidence.line ? `:${match.evidence.line}` : ""}</span>
+          ${match.evidence.snippet ? `<pre>${escapeHtml(match.evidence.snippet)}</pre>` : ""}
+        </div>
+      </article>`;
+      }),
+    )
+    .join("\n");
+}
+
+export function renderHtmlReport(snapshot: GraphSnapshot, vulnCheck?: GroupVulnCheckResult): string {
   const brokenCount = snapshot.edges.filter((edge) => edge.status === "broken").length;
   const impactedCount = snapshot.edges.filter((edge) => edge.status === "impacted").length;
   const removedCount = snapshot.edges.filter((edge) => edge.status === "removed").length;
@@ -279,7 +332,11 @@ export function renderHtmlReport(snapshot: GraphSnapshot): string {
   // cascateia pra outros), então fica de fora de `brokenCount`/`impactedCount`/etc (que são sobre
   // ARESTAS do grafo) mas ainda precisa aparecer no resumo do topo, senão o relatório afirmaria
   // "nenhum problema encontrado" com uma inicialização quebrada logo abaixo.
-  const problemCount = brokenCount + impactedCount + removedCount + localErrorCount;
+  const vulnMatches = vulnCheck?.status === "ok" ? vulnCheck.byRepo.flatMap((entry) => entry.matches) : [];
+  // Só critical/high inflam o pill de "problemas" — medium/low são "vale revisar", mesmo espírito
+  // de `renderVersionWarnings` não contar pra esse total.
+  const vulnDangerCount = vulnMatches.filter((m) => m.severity === "critical" || m.severity === "high").length;
+  const problemCount = brokenCount + impactedCount + removedCount + localErrorCount + vulnDangerCount;
   const statusPill =
     problemCount > 0
       ? `<span class="pill pill-danger">${problemCount} problema${problemCount > 1 ? "s" : ""} encontrado${problemCount > 1 ? "s" : ""}</span>`
@@ -661,6 +718,7 @@ export function renderHtmlReport(snapshot: GraphSnapshot): string {
         ${statTile("Saudáveis", healthyCount, "success")}
         ${statTile("Achados locais (erro)", localErrorCount, localErrorCount > 0 ? "danger" : "neutral")}
         ${statTile("Achados locais (aviso)", localWarningCount, localWarningCount > 0 ? "warning" : "neutral")}
+        ${statTile("Vulnerabilidades", vulnMatches.length, vulnDangerCount > 0 ? "danger" : vulnMatches.length > 0 ? "warning" : "neutral")}
       </div>
     </section>
 
@@ -688,6 +746,12 @@ export function renderHtmlReport(snapshot: GraphSnapshot): string {
     <section>
       <h2>Avisos de versão</h2>
       ${renderVersionWarnings(snapshot.edges)}
+    </section>
+
+    <section>
+      <h2>Vulnerabilidades conhecidas</h2>
+      <p class="multi-app-note">Dependências de terceiro checadas contra o espelho LOCAL da <span class="mono">OSV</span> (osv.dev) — nunca faz chamada de rede neste momento; dependências internas da empresa nunca entram nesta checagem.</p>
+      ${renderVulnerabilities(vulnCheck)}
     </section>
 
     <section>

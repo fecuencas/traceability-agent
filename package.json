@@ -1,6 +1,6 @@
 {
   "name": "traceability-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for cross-repository integration mapping, contract-breakage detection and impact analysis, with the graph materialized as an Obsidian vault.",
   "license": "MIT",
   "repository": {

@@ -55,6 +55,16 @@ export interface GroupConfig {
    * completo continua em todo o resto (ver `GroupRepoConfig.displayName`, que tem prioridade sobre
    * este limite quando ambos se aplicam ao mesmo repo). */
   maxRepoNameLength?: number;
+  /** Checagem de vulnerabilidades conhecidas (CVE/GHSA) nas dependências de terceiro do grupo, via
+   * espelho LOCAL da OSV (https://osv.dev) — nunca consulta rede no momento do scan. Opt-in de
+   * propósito (ausente/`enabled: false` = desligado): precisa do espelho local já sincronizado via
+   * `update-vuln-db` (comando CLI, nunca disparado automaticamente) antes de ativar. */
+  vulnerabilityCheck?: {
+    enabled: boolean;
+    /** Caminho do espelho local (relativo ao diretório do config, como `path`/`vaultPath`) — default:
+     * `~/.traceability-agent/vuln-db/` (compartilhado entre grupos, mesma filosofia do vault padrão). */
+    dbPath?: string;
+  };
 }
 
 interface RawGroupConfig {
@@ -63,6 +73,7 @@ interface RawGroupConfig {
   manifestsDir?: string;
   maxRepoNameLength?: number;
   vaultPath?: string;
+  vulnerabilityCheck?: { enabled: boolean; dbPath?: string };
 }
 
 /**
@@ -108,6 +119,9 @@ export function loadGroupConfig(configPath?: string): GroupConfig {
     manifestsDir: raw.manifestsDir ? resolveRelative(raw.manifestsDir) : undefined,
     vaultPath: raw.vaultPath ? resolveRelative(raw.vaultPath) : undefined,
     maxRepoNameLength: raw.maxRepoNameLength,
+    vulnerabilityCheck: raw.vulnerabilityCheck
+      ? { enabled: raw.vulnerabilityCheck.enabled, dbPath: raw.vulnerabilityCheck.dbPath ? resolveRelative(raw.vulnerabilityCheck.dbPath) : undefined }
+      : undefined,
   };
 }
 

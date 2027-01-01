@@ -10,6 +10,7 @@ import { flagVersionWarnings } from "../graph/versionWarnings.js";
 import { listRemovedEdges, reconstructMissingServiceNodes } from "../obsidian/removedEdgeDetector.js";
 import { extractHtmlGeneratedAt, writeCurrentAndArchivePrevious } from "../obsidian/versionedReport.js";
 import { renderHtmlReport } from "../reports/htmlReport.js";
+import { computeGroupVulnMatches } from "../vuln/groupVulnCheck.js";
 
 export interface GenerateHtmlReportOptions {
   configPath?: string;
@@ -25,6 +26,9 @@ export interface GenerateHtmlReportResult {
   impacted: number;
   removed: number;
   warnings: number;
+  /** Ausente quando `vulnerabilityCheck` não está habilitado neste grupo — presente (mesmo que 0)
+   * quando a checagem rodou de verdade (espelho local sincronizado). */
+  vulnerabilities?: number;
 }
 
 /**
@@ -57,7 +61,12 @@ export function runGenerateHtmlReport(options: GenerateHtmlReportOptions): Gener
   const missingServiceNodes = reconstructMissingServiceNodes(resolvedVaultPath, config.groupId, currentServiceIds);
   snapshot.serviceNodes = [...snapshot.serviceNodes, ...missingServiceNodes];
 
-  const html = renderHtmlReport(snapshot);
+  // "Soft" de propósito: se vulnerabilityCheck não estiver habilitado, ou o espelho local ainda não
+  // tiver sido sincronizado, o relatório inteiro não deve falhar por causa disso — só mostra a
+  // seção como "não configurado" em vez do que encontrou (ver renderHtmlReport).
+  const vulnCheck = computeGroupVulnMatches(config, snapshot.repos);
+
+  const html = renderHtmlReport(snapshot, vulnCheck);
   const reportsDir = path.join(resolvedVaultPath, "Reports");
   const reportPath = writeCurrentAndArchivePrevious(
     reportsDir,
@@ -76,6 +85,7 @@ export function runGenerateHtmlReport(options: GenerateHtmlReportOptions): Gener
     impacted: snapshot.edges.filter((edge) => edge.status === "impacted").length,
     removed: snapshot.edges.filter((edge) => edge.status === "removed").length,
     warnings: snapshot.edges.filter((edge) => edge.versionWarning).length,
+    ...(vulnCheck.status === "ok" ? { vulnerabilities: vulnCheck.byRepo.reduce((sum, entry) => sum + entry.matches.length, 0) } : {}),
   };
 }
 
