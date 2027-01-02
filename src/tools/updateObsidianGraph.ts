@@ -8,6 +8,7 @@ import { flagContractSchemaWarnings } from "../graph/contractSchemaWarnings.js";
 import { flagVersionWarnings } from "../graph/versionWarnings.js";
 import { writeGraphToVault } from "../obsidian/obsidianWriter.js";
 import { writeOverviewToVault } from "../obsidian/overviewWriter.js";
+import { computeGroupVulnMatches } from "../vuln/groupVulnCheck.js";
 
 export interface UpdateObsidianGraphOptions {
   configPath?: string;
@@ -32,7 +33,11 @@ export async function runUpdateObsidianGraph(options: UpdateObsidianGraphOptions
   snapshot.edges = flagVersionWarnings(snapshot.edges, previousBaseline);
   snapshot.edges = flagContractSchemaWarnings(snapshot.edges, previousBaseline);
   const resolvedVaultPath = options.vaultPath ?? config.vaultPath ?? DEFAULT_VAULT_PATH;
-  const result = writeGraphToVault(resolvedVaultPath, snapshot, config.repos, config.maxRepoNameLength);
+  // "Soft" de propósito, mesmo espírito de `generateHtmlReport.ts`: se `vulnerabilityCheck` não
+  // estiver habilitado, ou o espelho local ainda não tiver sido sincronizado, o vault inteiro não
+  // deve deixar de ser gravado por causa disso — só nenhum repositório ganha o piso de severidade.
+  const vulnCheck = computeGroupVulnMatches(config, snapshot.repos);
+  const result = writeGraphToVault(resolvedVaultPath, snapshot, config.repos, config.maxRepoNameLength, vulnCheck);
   saveRenderBaseline(config.configPath, snapshot);
   recordGroupInRegistry(config.groupId, config.configPath, snapshot.generatedAt);
   const overview = writeOverviewToVault(resolvedVaultPath);
