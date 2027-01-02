@@ -9,7 +9,7 @@ works with **any MCP-compatible AI tool** — Claude Code, Claude Desktop, Curso
 own MCP client — not just one vendor. Install it once, globally, and it's available from any
 project on the machine.
 
-![Report overview — repository, service, integration, and warning counts, color-coded](docs/screenshots/report-overview.png)
+![Report overview — repository, service, integration, local-finding, vulnerability, and warning counts, color-coded](docs/screenshots/report-overview.png)
 
 ## What it actually catches
 
@@ -84,9 +84,12 @@ both turn red and everything transitively connected to them turns orange:
 <td width="50%">
 
 **HTML report, same healthy state** — the self-contained report for the same 3-repo group shown
-in the graph view above:
+in the graph view above. Zero broken, zero cascading impact — but `shipping-service` is still
+amber: it has a real known (medium-severity) vulnerability in one of its dependencies, which
+promotes just that one node's color without affecting anything else, since a dependency CVE never
+cascades to integration partners:
 
-![HTML report for a 3-repo group showing zero broken and zero cascading-impact integrations](docs/screenshots/report-healthy.png)
+![HTML report for a 3-repo group showing zero broken and zero cascading-impact integrations, with one node colored amber for a known medium-severity vulnerability in its own dependencies](docs/screenshots/report-healthy.png)
 
 </td>
 <td width="50%">
@@ -357,8 +360,18 @@ group's dependencies against the mirror, and fails with a clear message if the c
 or the mirror hasn't been synced yet, rather than silently reaching for the network. Dependencies
 that resolve to another repo in the *same* tracked group (your own internal libraries) are always
 excluded before anything is matched. Findings also show up as their own section in
-`generate_html_report`/`update_obsidian_graph`'s output, severity-colored the same four-state way as
-everything else (CVSS v3.1 base score, computed from the official FIRST formula — not a heuristic).
+`generate_html_report`/`update_obsidian_graph`'s output (CVSS v3.1 base score, computed from the
+official FIRST formula — not a heuristic).
+
+The worst vulnerability found in a repository's dependencies also **promotes that repo's own node
+color** — in both the HTML report's diagram and every Obsidian surface (note heading, Graph View
+tag, Mermaid ego-graph) — reusing the same four-state scale as everything else: `critical` → 🔴,
+`high` → 🟠, `medium`/`low` → 🟡. Same rule as the Spring Boot findings above: this **never
+cascades** to integration partners — a critical CVE in one repo's dependency promotes only that
+repo's own node, never the repos that depend on it, and never downgrades a color already more
+severe for an unrelated reason (a repo that's already 🔴 from a broken integration stays 🔴
+regardless of what its own dependencies look like). The repo's note also gets a short "known
+vulnerabilities" block explaining the color, same pattern as the local-findings block.
 
 A manifest's `version` field, for ecosystems that declare a *range* rather than a pinned version
 (`^4.17.15` on npm, `~> 1.2` on Bundler, bare `1.0` on Cargo), is approximated as the floor of that
