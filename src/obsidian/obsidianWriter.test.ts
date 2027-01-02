@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { GroupRepoConfig } from "../config/groupConfig.js";
-import type { RepoAnalysisResult } from "../adapters/types.js";
+import type { RepoAnalysisResult, SignalEvidence } from "../adapters/types.js";
 import type { GraphEdge, GraphSnapshot } from "../graph/types.js";
+import type { GroupVulnCheckResult } from "../vuln/groupVulnCheck.js";
 import { writeGraphToVault } from "./obsidianWriter.js";
 
 function makeRepo(repoId: string): RepoAnalysisResult {
@@ -194,6 +195,53 @@ test("wikilink de uma integração aponta pro arquivo com nome truncado, mas exi
     integrationNote.includes(`[[Repos/sistema-a/${slugWithoutExt}|${longRepoId}]]`),
     "o wikilink pro repo de destino deveria apontar pro arquivo truncado mas exibir o repoId completo como alias",
   );
+
+  fs.rmSync(vaultPath, { recursive: true, force: true });
+});
+
+// Fecha a lacuna real encontrada em produção: o mapa do vault (notas + Graph View nativo) não tinha
+// NENHUMA consciência de vulnerabilidade — só o relatório HTML mostrava isso (`generate_html_report`).
+// `writeGraphToVault` agora aceita o `vulnCheck` já calculado (mesmo "soft" de sempre: parâmetro
+// opcional, nada quebra se vier ausente) e promove a cor do repositório afetado SEM cascatear pro
+// vizinho que depende dele.
+test("vulnCheck.byRepo promove a cor do repositório com vulnerabilidade crítica, sem cascatear pro vizinho", () => {
+  const vaultPath = fs.mkdtempSync(path.join(os.tmpdir(), "vault-"));
+  const snapshot: GraphSnapshot = {
+    group: "sistema-a",
+    generatedAt: new Date(0).toISOString(),
+    repos: [makeRepo("order-service"), makeRepo("shipping-service")],
+    edges: [edge({ id: "e1", source: "shipping-service", target: "order-service", type: "outbound_http" })],
+    serviceNodes: [],
+  };
+  const evidence: SignalEvidence = { file: "package.json", snippet: '"lodash": "4.17.15"' };
+  const vulnCheck: GroupVulnCheckResult = {
+    status: "ok",
+    dependenciesChecked: 1,
+    byRepo: [
+      {
+        repoId: "order-service",
+        matches: [
+          {
+            ecosystem: "npm",
+            packageName: "lodash",
+            version: "4.17.15",
+            evidence,
+            vulnerabilityId: "GHSA-teste",
+            severity: "critical",
+          },
+        ],
+      },
+    ],
+  };
+
+  writeGraphToVault(vaultPath, snapshot, [], undefined, vulnCheck);
+
+  const orderNote = fs.readFileSync(path.join(vaultPath, "Repos", "sistema-a", "order-service.md"), "utf8");
+  const shippingNote = fs.readFileSync(path.join(vaultPath, "Repos", "sistema-a", "shipping-service.md"), "utf8");
+
+  assert.match(orderNote, /^# 🔴 order-service/m);
+  assert.ok(orderNote.includes("GHSA-teste"));
+  assert.match(shippingNote, /^# 🟢 shipping-service/m, "vulnerabilidade de order-service não deveria cascatear pra shipping-service");
 
   fs.rmSync(vaultPath, { recursive: true, force: true });
 });

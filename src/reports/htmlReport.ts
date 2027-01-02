@@ -10,6 +10,7 @@ import type { GraphEdge, GraphSnapshot } from "../graph/types.js";
 import { buildRenderContext, renderMermaidGraph } from "../obsidian/mermaidRenderer.js";
 import type { LocalFinding } from "../adapters/types.js";
 import type { GroupVulnCheckResult } from "../vuln/groupVulnCheck.js";
+import { worstVulnSeverityByRepo } from "../vuln/severityFloors.js";
 import type { VulnSeverityTier } from "../vuln/types.js";
 
 /**
@@ -349,6 +350,7 @@ export function renderHtmlReport(snapshot: GraphSnapshot, vulnCheck?: GroupVulnC
   const renderCtx = buildRenderContext(snapshot.repos, snapshot.serviceNodes);
   const mermaidScript = loadMermaidScript();
   const brokenRepoIds = brokenStartupRepoIds(snapshot.repos);
+  const severityFloors = worstVulnSeverityByRepo(vulnCheck?.status === "ok" ? vulnCheck.byRepo : []);
 
   // Repositórios no mesmo grupo nem sempre têm relação real entre si — sem separar por componente
   // conectado, aplicações completamente independentes que só compartilham o mesmo config/pasta
@@ -363,7 +365,12 @@ export function renderHtmlReport(snapshot: GraphSnapshot, vulnCheck?: GroupVulnC
     components.length <= 1
       ? renderMermaidCard(
           stripMermaidFence(
-            renderMermaidGraph(repoIds, snapshot.edges, renderCtx, { showTypeLabel: true, colorHealthyNodes: true, brokenRepoIds }),
+            renderMermaidGraph(repoIds, snapshot.edges, renderCtx, {
+              showTypeLabel: true,
+              colorHealthyNodes: true,
+              brokenRepoIds,
+              severityFloors,
+            }),
           ),
         )
       : components
@@ -374,6 +381,7 @@ export function renderHtmlReport(snapshot: GraphSnapshot, vulnCheck?: GroupVulnC
                   showTypeLabel: true,
                   colorHealthyNodes: true,
                   brokenRepoIds,
+                  severityFloors,
                 }),
               ),
               `Aplicação ${index + 1} — ${component.repoIds.length} repositório${component.repoIds.length === 1 ? "" : "s"}, ${component.edges.length} integraç${component.edges.length === 1 ? "ão" : "ões"}`,

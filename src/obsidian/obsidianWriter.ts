@@ -4,6 +4,8 @@ import { assertSafeId } from "../config/safeId.js";
 import { applyCascadingImpact, brokenStartupRepoIds } from "../graph/cascadeImpact.js";
 import type { GraphEdge, GraphSnapshot } from "../graph/types.js";
 import type { EdgeDiffEntry, ImpactDiff } from "../impact/diffEngine.js";
+import type { GroupVulnCheckResult } from "../vuln/groupVulnCheck.js";
+import { worstVulnSeverityByRepo } from "../vuln/severityFloors.js";
 import {
   AUTO_GENERATED_END,
   renderGroupNote,
@@ -73,6 +75,10 @@ export function writeGraphToVault(
   snapshot: GraphSnapshot,
   repoConfigs: GroupRepoConfig[] = [],
   maxRepoNameLength?: number,
+  // "Soft" de propósito (mesmo espírito de `computeGroupVulnMatches`): ausente ou com
+  // `status !== "ok"` simplesmente não promove nenhuma severidade nem mostra nenhum achado — a
+  // checagem de vulnerabilidade nunca impede o resto do vault de ser gravado.
+  vulnCheck?: GroupVulnCheckResult,
 ): { filesWritten: string[]; collisions: string[] } {
   // Segunda camada de defesa (a primeira é `loadGroupConfig`/`readManifest` na leitura do
   // config/manifesto): groupId/repoId viram segmento de caminho abaixo — um valor tipo
@@ -131,12 +137,27 @@ export function writeGraphToVault(
   );
   const ctx = buildRenderContext(snapshot.repos, allServiceNodes, repoFileSlugById);
 
+  const vulnMatchesByRepo = new Map((vulnCheck?.byRepo ?? []).map((entry) => [entry.repoId, entry.matches]));
+  const severityFloors = worstVulnSeverityByRepo(vulnCheck?.byRepo ?? []);
+
   for (const repo of snapshot.repos) {
     const outgoing = allEdges.filter((edge) => edge.source === repo.repoId);
     const incoming = allEdges.filter((edge) => edge.target === repo.repoId);
     const fileSlug = repoFileSlugById.get(repo.repoId) ?? repo.repoId;
     const filePath = path.join(vaultPath, "Repos", snapshot.group, `${fileSlug}.md`);
-    write(filePath, renderRepoNote(repo, snapshot.group, outgoing, incoming, ctx, brokenRepoIds));
+    write(
+      filePath,
+      renderRepoNote(
+        repo,
+        snapshot.group,
+        outgoing,
+        incoming,
+        ctx,
+        brokenRepoIds,
+        severityFloors,
+        vulnMatchesByRepo.get(repo.repoId),
+      ),
+    );
   }
 
   // Sem essa nota, o wikilink pro nó de serviço (usado nas notas de integração onde ele é
@@ -175,6 +196,7 @@ export function writeGraphToVault(
       allEdges,
       ctx,
       brokenRepoIds,
+      severityFloors,
     ),
     "utf8",
   );

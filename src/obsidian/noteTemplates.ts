@@ -8,6 +8,7 @@ import { severityOf } from "../graph/nodeSeverity.js";
 import { SERVICE_TYPE_META } from "../graph/serviceTypeMeta.js";
 import type { GraphEdge, ServiceNode } from "../graph/types.js";
 import type { EdgeDiffEntry, ImpactDiff } from "../impact/diffEngine.js";
+import type { VulnMatch } from "../vuln/types.js";
 import type { GraphRenderContext } from "./mermaidRenderer.js";
 import { renderEgoGraph, renderMermaidGraph } from "./mermaidRenderer.js";
 
@@ -126,7 +127,13 @@ function edgeReasonColor(edge: GraphEdge): string {
  * o motivo, na cor mapeada na legenda — vermelho para quebra direta, laranja para impacto em
  * cascata, amarelo para aviso (algo mudou, ex: versão, sem quebra confirmada).
  */
-function renderRiskSummary(repoId: string, edges: GraphEdge[], groupId: string, brokenRepoIds: string[] = []): string {
+function renderRiskSummary(
+  repoId: string,
+  edges: GraphEdge[],
+  groupId: string,
+  brokenRepoIds: string[] = [],
+  severityFloors: Map<string, NodeSeverity> = new Map(),
+): string {
   // Filtra pra edges que realmente tocam este nó (origem ou destino) — sem isso, se o chamador
   // passar a lista completa de edges do snapshot (em vez de só as relacionadas a este nó), o
   // resumo lista integrações de QUALQUER lugar do grafo como se fossem deste nó, com a direção
@@ -142,7 +149,7 @@ function renderRiskSummary(repoId: string, edges: GraphEdge[], groupId: string, 
     return `> - ${integrationLink(groupId, edge.id)} (${repoId} ${arrow} ${otherRepo}) — <span style="color:${edgeReasonColor(edge)}">${impactReason(edge)}</span>`;
   });
 
-  const nodeSeverity = severityOf(edges, repoId, brokenRepoIds);
+  const nodeSeverity = severityOf(edges, repoId, brokenRepoIds, severityFloors);
   const headerColor =
     nodeSeverity === "impacted" ? IMPACTED_HEX_COLOR : nodeSeverity === "warning" ? WARNING_HEX_COLOR : BROKEN_HEX_COLOR;
   const count = impacted.length;
@@ -184,6 +191,29 @@ function renderLocalFindings(findings: LocalFinding[] | undefined): string {
   ].join("\n");
 }
 
+/**
+ * Vulnerabilidades conhecidas (OSV) nas dependências de terceiro deste repositório — separado de
+ * propósito do `renderRiskSummary`/cascata entre repos: uma CVE numa dependência não é uma
+ * integração quebrada nem se propaga pra parceiros de integração (ver `vuln/severityFloors.ts`),
+ * só PROMOVE a cor do próprio nó (`severityFloors` em `severityOf`). Este bloco é o texto que
+ * explica POR QUE o nó está naquela cor, mesmo padrão de `renderLocalFindings`.
+ */
+function renderVulnFindings(matches: VulnMatch[] | undefined): string {
+  if (!matches || matches.length === 0) return "";
+  const criticalOrHighCount = matches.filter((m) => m.severity === "critical" || m.severity === "high").length;
+  const headerColor = criticalOrHighCount > 0 ? BROKEN_HEX_COLOR : WARNING_HEX_COLOR;
+  const lines = matches.map((match) => {
+    const icon = match.severity === "critical" || match.severity === "high" ? "🔴" : "🟡";
+    const fixNote = match.fixedVersion ? `, corrigido a partir de \`${match.fixedVersion}\`` : "";
+    return `> - ${icon} \`${match.packageName}@${match.version}\` — ${match.vulnerabilityId} (${match.severity})${fixNote}`;
+  });
+  return [
+    `> <span style="color:${headerColor}">🛡️ **${matches.length} vulnerabilidade${matches.length > 1 ? "s" : ""} conhecida${matches.length > 1 ? "s" : ""} nas dependências deste repositório**</span>`,
+    ...lines,
+    "",
+  ].join("\n");
+}
+
 export function renderRepoNote(
   repo: RepoAnalysisResult,
   groupId: string,
@@ -195,13 +225,19 @@ export function renderRepoNote(
   // VIZINHO quebrado também precisa aparecer vermelho na vizinhança (ego-graph) desta nota, não só
   // a própria edge que o liga a ele ficando laranja. Ver `graph/cascadeImpact.ts`.
   brokenRepoIds: string[] = [],
+  // Piso de severidade (QUALQUER repositório do grupo) vindo da pior vulnerabilidade de dependência
+  // conhecida — mesmo escopo de grupo que `brokenRepoIds` pela mesma razão (um vizinho com CVE
+  // também precisa aparecer na cor certa na vizinhança desta nota), mas NUNCA cascateia: só promove
+  // a cor do próprio repositório. Ver `vuln/severityFloors.ts`.
+  severityFloors: Map<string, NodeSeverity> = new Map(),
+  vulnMatches?: VulnMatch[],
 ): string {
   const allEdges = [...outgoingEdges, ...incomingEdges];
   const hasBrokenIntegration = allEdges.some((edge) => edge.status === "broken");
   const hasRemovedIntegration = allEdges.some((edge) => edge.status === "removed");
   const hasCascadingImpact = allEdges.some((edge) => edge.status === "impacted");
   const hasVersionWarning = allEdges.some((edge) => edge.status === "active" && edge.versionWarning);
-  const severity = severityOf(allEdges, repo.repoId, brokenRepoIds);
+  const severity = severityOf(allEdges, repo.repoId, brokenRepoIds, severityFloors);
   const hasLocalFindingError = (repo.localFindings ?? []).some((f) => f.severity === "error");
   const hasLocalFindingWarning = (repo.localFindings ?? []).some((f) => f.severity === "warning");
 
@@ -260,15 +296,21 @@ export function renderRepoNote(
     `# ${severityEmoji(severity)} ${repo.repoId}`,
     "",
     AUTO_GENERATED_START,
-    renderRiskSummary(repo.repoId, allEdges, groupId, brokenRepoIds),
+    renderRiskSummary(repo.repoId, allEdges, groupId, brokenRepoIds, severityFloors),
     renderLocalFindings(repo.localFindings),
+    renderVulnFindings(vulnMatches),
     "## Grupo",
     groupLink(groupId),
     "",
     "## Vizinhança (visão micro)",
     "_Relações diretas deste repositório — internas ao grupo (linha colorida), nós de serviço de infra (hexágono) e externas/não resolvidas (linha tracejada cinza)._",
     "",
-    renderEgoGraph(repo, outgoingEdges, incomingEdges, ctx, { showTypeLabel: true, colorHealthyNodes: true, brokenRepoIds }),
+    renderEgoGraph(repo, outgoingEdges, incomingEdges, ctx, {
+      showTypeLabel: true,
+      colorHealthyNodes: true,
+      brokenRepoIds,
+      severityFloors,
+    }),
     "",
     "## Integrações onde este repo é a ORIGEM",
     outgoingList,
@@ -472,6 +514,7 @@ export function renderGroupNote(
   edges: GraphEdge[],
   ctx: GraphRenderContext,
   brokenRepoIds: string[] = [],
+  severityFloors: Map<string, NodeSeverity> = new Map(),
 ): string {
   const front = frontmatter({
     type: "group",
@@ -500,7 +543,7 @@ export function renderGroupNote(
           "## Diagrama de integrações",
           diagramIntro,
           "",
-          renderMermaidGraph(repoIds, edges, ctx, { showTypeLabel: true, colorHealthyNodes: true, brokenRepoIds }),
+          renderMermaidGraph(repoIds, edges, ctx, { showTypeLabel: true, colorHealthyNodes: true, brokenRepoIds, severityFloors }),
           "",
           "## Integrações conhecidas",
           edges.length ? edges.map((edge) => renderEdgeListItem(edge, groupId)).join("\n") : "(nenhuma integração detectada)",
@@ -518,6 +561,7 @@ export function renderGroupNote(
               showTypeLabel: true,
               colorHealthyNodes: true,
               brokenRepoIds,
+              severityFloors,
             }),
             "",
             component.edges.length

@@ -2,7 +2,7 @@ import type { Language, RepoAnalysisResult, ServiceType } from "../adapters/type
 import { ACTIVE_HEX_COLOR, BROKEN_HEX_COLOR, IMPACTED_HEX_COLOR, WARNING_HEX_COLOR, edgeColor } from "../graph/colorPalette.js";
 import { EDGE_LABELS } from "../graph/edgeLabels.js";
 import { LANGUAGE_META } from "../graph/languageMeta.js";
-import { computeNodeSeverities } from "../graph/nodeSeverity.js";
+import { computeNodeSeverities, type NodeSeverity } from "../graph/nodeSeverity.js";
 import { SERVICE_TYPE_META } from "../graph/serviceTypeMeta.js";
 import type { GraphEdge, ServiceNode } from "../graph/types.js";
 
@@ -136,8 +136,9 @@ function splitBySeverity(
   edges: GraphEdge[],
   toDiagramId: (repoId: string) => string,
   brokenRepoIds: Iterable<string> = [],
+  severityFloors: Map<string, NodeSeverity> = new Map(),
 ): { brokenIds: Set<string>; impactedIds: Set<string>; warningIds: Set<string> } {
-  const severities = computeNodeSeverities(edges, brokenRepoIds);
+  const severities = computeNodeSeverities(edges, brokenRepoIds, severityFloors);
   const brokenIds = new Set<string>();
   const impactedIds = new Set<string>();
   const warningIds = new Set<string>();
@@ -185,6 +186,10 @@ export interface MermaidGraphOptions extends NodeLabelOptions {
    * eles — hoje só um `LocalFinding` com `blocksStartup: true` (ex: Spring Boot sem
    * `@SpringBootApplication`) alimenta isso. Ver `nodeSeverity.ts`. */
   brokenRepoIds?: string[];
+  /** Piso de severidade por repositório que só PROMOVE a cor do próprio nó, sem cascatear pra
+   * vizinhos (ao contrário de `brokenRepoIds`) — hoje alimentado pela pior vulnerabilidade de
+   * dependência conhecida de cada repositório (`vuln/severityFloors.ts`). Ver `nodeSeverity.ts`. */
+  severityFloors?: Map<string, NodeSeverity>;
 }
 
 export function renderMermaidGraph(
@@ -221,7 +226,10 @@ export function renderMermaidGraph(
   // diagrama (evita um id "broken" de outro grupo/diagrama virar uma diretiva `class` Mermaid
   // referenciando um nó nunca declarado aqui).
   const relevantBrokenRepoIds = (options.brokenRepoIds ?? []).filter((id) => repoIds.includes(id));
-  const { brokenIds, impactedIds, warningIds } = splitBySeverity(edges, sanitizeId, relevantBrokenRepoIds);
+  const relevantSeverityFloors = new Map(
+    Array.from(options.severityFloors ?? []).filter(([id]) => repoIds.includes(id)),
+  );
+  const { brokenIds, impactedIds, warningIds } = splitBySeverity(edges, sanitizeId, relevantBrokenRepoIds, relevantSeverityFloors);
 
   const healthyClassLines: string[] = [];
   if (options.colorHealthyNodes) {
@@ -328,7 +336,13 @@ export function renderEgoGraph(
   // DESTE repo, acabar referenciado numa diretiva `class` do Mermaid sem nunca ter sido declarado
   // como nó aqui (o Mermaid cria um nó vazio implícito pra qualquer id referenciado em `class`).
   const relevantBrokenRepoIds = (options.brokenRepoIds ?? []).filter((id) => declared.has(id));
-  const { brokenIds, impactedIds, warningIds } = splitBySeverity([...incoming, ...outgoing], sanitizeId, relevantBrokenRepoIds);
+  const relevantSeverityFloors = new Map(Array.from(options.severityFloors ?? []).filter(([id]) => declared.has(id)));
+  const { brokenIds, impactedIds, warningIds } = splitBySeverity(
+    [...incoming, ...outgoing],
+    sanitizeId,
+    relevantBrokenRepoIds,
+    relevantSeverityFloors,
+  );
 
   const healthyClassLines: string[] = [];
   if (options.colorHealthyNodes) {
