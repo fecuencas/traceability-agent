@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RepoAnalysisResult } from "../adapters/types.js";
+import type { RepoAnalysisResult, SignalEvidence } from "../adapters/types.js";
 import type { GraphEdge } from "../graph/types.js";
+import type { VulnMatch } from "../vuln/types.js";
 import { buildRenderContext } from "./mermaidRenderer.js";
 import { renderRepoNote } from "./noteTemplates.js";
 
@@ -147,4 +148,52 @@ test("com brokenRepoIds, o heading do próprio repositório vira 🔴 e o vizinh
   ];
   const shippingNote = renderRepoNote(shippingService, "repo-testes", outgoingFromShipping, [], ctx, brokenRepoIds);
   assert.ok(shippingNote.includes("classDef brokenNode"), "o ego-graph de shipping-service deveria colorir order-service de vermelho");
+});
+
+// Cenário pedido por usuário: colorir o nó conforme a criticidade da vulnerabilidade de dependência
+// conhecida (OSV), reaproveitando o mesmo farol de 4 cores — mas, ao contrário de brokenRepoIds
+// (LocalFinding blocksStartup), uma CVE numa dependência NUNCA pode cascatear pra parceiros de
+// integração: o vizinho não fica "impactado" só porque este repositório tem uma vulnerabilidade.
+test("severityFloors (vulnerabilidade crítica) deixa o heading 🔴 e mostra o bloco de vulnerabilidades na nota", () => {
+  const repo = makeRepo({ repoId: "order-service", language: "node" });
+  const ctx = buildRenderContext([repo], []);
+  const severityFloors = new Map([["order-service", "broken" as const]]);
+  const evidence: SignalEvidence = { file: "package.json", snippet: '"lodash": "4.17.15"' };
+  const vulnMatches: VulnMatch[] = [
+    {
+      ecosystem: "npm",
+      packageName: "lodash",
+      version: "4.17.15",
+      evidence,
+      vulnerabilityId: "GHSA-teste",
+      severity: "critical",
+      summary: "Prototype pollution",
+      fixedVersion: "4.17.21",
+    },
+  ];
+
+  const note = renderRepoNote(repo, "repo-testes", [], [], ctx, [], severityFloors, vulnMatches);
+
+  assert.match(note, /^# 🔴 order-service/m);
+  assert.ok(note.includes("1 vulnerabilidade conhecida nas dependências deste repositório"));
+  assert.ok(note.includes("lodash@4.17.15"));
+  assert.ok(note.includes("GHSA-teste"));
+  assert.ok(note.includes("corrigido a partir de `4.17.21`"));
+  assert.ok(note.includes("broken"), "tag de frontmatter deveria refletir a severidade promovida pelo floor");
+});
+
+test("severityFloors de um repositório NÃO cascateia para o vizinho que depende dele (diferente de brokenRepoIds)", () => {
+  const orderService = makeRepo({ repoId: "order-service", language: "node" });
+  const shippingService = makeRepo({ repoId: "shipping-service", language: "python" });
+  const ctx = buildRenderContext([orderService, shippingService], []);
+  // floor de grupo inteiro (mesmo escopo que brokenRepoIds) — só order-service tem vulnerabilidade.
+  const severityFloors = new Map([["order-service", "broken" as const]]);
+
+  const outgoingFromShipping = [
+    edge({ id: "e1", source: "shipping-service", target: "order-service", type: "outbound_http" }),
+  ];
+  const shippingNote = renderRepoNote(shippingService, "repo-testes", outgoingFromShipping, [], ctx, [], severityFloors);
+
+  assert.match(shippingNote, /^# 🟢 shipping-service/m, "vulnerabilidade de order-service não deveria afetar a severidade PRÓPRIA de shipping-service");
+  assert.ok(shippingNote.includes('"python","ok"]'), "última tag de frontmatter de shipping-service deveria continuar 'ok', não 'impacted'/'broken'");
 });

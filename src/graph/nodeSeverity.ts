@@ -12,7 +12,7 @@ import type { GraphEdge } from "./types.js";
  */
 export type NodeSeverity = "ok" | "warning" | "impacted" | "broken";
 
-const SEVERITY_RANK: Record<NodeSeverity, number> = { ok: 0, warning: 1, impacted: 2, broken: 3 };
+export const SEVERITY_RANK: Record<NodeSeverity, number> = { ok: 0, warning: 1, impacted: 2, broken: 3 };
 
 /**
  * `brokenRepoIds` — repositórios marcados `broken` independente de qualquer edge tocando eles (ex:
@@ -20,8 +20,17 @@ const SEVERITY_RANK: Record<NodeSeverity, number> = { ok: 0, warning: 1, impacte
  * `applyCascadingImpact` (`graph/cascadeImpact.ts`) como origem de cascata — aqui só garante que o
  * PRÓPRIO repositório também apareça vermelho, não só laranja por efeito colateral de uma de suas
  * edges virar `impacted`.
+ *
+ * `severityFloors` — mesma ideia de "promove, nunca rebaixa", mas SEM alimentar cascata nenhuma (ao
+ * contrário de `brokenRepoIds`): hoje usado pela severidade de vulnerabilidade de dependências
+ * (`vuln/severityFloors.ts`) — uma CVE numa dependência de um repositório não torna seus parceiros
+ * de integração "impactados", então esse piso nunca passa por `applyCascadingImpact`.
  */
-export function computeNodeSeverities(edges: GraphEdge[], brokenRepoIds: Iterable<string> = []): Map<string, NodeSeverity> {
+export function computeNodeSeverities(
+  edges: GraphEdge[],
+  brokenRepoIds: Iterable<string> = [],
+  severityFloors: Map<string, NodeSeverity> = new Map(),
+): Map<string, NodeSeverity> {
   const severities = new Map<string, NodeSeverity>();
   const bump = (repoId: string, level: NodeSeverity) => {
     const current = severities.get(repoId) ?? "ok";
@@ -42,10 +51,16 @@ export function computeNodeSeverities(edges: GraphEdge[], brokenRepoIds: Iterabl
   }
 
   for (const repoId of brokenRepoIds) bump(repoId, "broken");
+  for (const [repoId, floor] of severityFloors) bump(repoId, floor);
 
   return severities;
 }
 
-export function severityOf(edges: GraphEdge[], repoId: string, brokenRepoIds: Iterable<string> = []): NodeSeverity {
-  return computeNodeSeverities(edges, brokenRepoIds).get(repoId) ?? "ok";
+export function severityOf(
+  edges: GraphEdge[],
+  repoId: string,
+  brokenRepoIds: Iterable<string> = [],
+  severityFloors: Map<string, NodeSeverity> = new Map(),
+): NodeSeverity {
+  return computeNodeSeverities(edges, brokenRepoIds, severityFloors).get(repoId) ?? "ok";
 }
